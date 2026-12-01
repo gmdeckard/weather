@@ -98,6 +98,22 @@ class PreferencesWindow(Adw.PreferencesWindow):
 
         clock.connect("notify::active", clock_changed)
         group.add(clock)
+
+        radar = Adw.SwitchRow()
+        radar.set_title("Show the radar tab")
+        radar.set_subtitle(
+            "Radar imagery comes from a different provider than the forecast. "
+            "Turn this off and no request is ever made to one."
+        )
+        radar.set_subtitle_lines(0)
+        radar.set_active(bool(self._config.get("radar_enabled", True)))
+
+        def radar_changed(row, _param):
+            self._config.set("radar_enabled", row.get_active())
+            self._on_change()
+
+        radar.connect("notify::active", radar_changed)
+        group.add(radar)
         page.add(group)
 
         refresh_group = Adw.PreferencesGroup()
@@ -128,9 +144,9 @@ class PreferencesWindow(Adw.PreferencesWindow):
         sent = Adw.PreferencesGroup()
         sent.set_title("What leaves this computer")
         sent.set_description(
-            "Two endpoints, both at open-meteo.com, both over HTTPS. "
-            "There is no analytics, telemetry, crash reporting, advertising "
-            "or account system anywhere in this application."
+            "Three hosts, all over HTTPS, none of which needs an account or "
+            "an API key. There is no analytics, telemetry, crash reporting, "
+            "advertising or account system anywhere in this application."
         )
 
         for title, subtitle in (
@@ -139,6 +155,11 @@ class PreferencesWindow(Adw.PreferencesWindow):
              "and the list of weather variables requested."),
             ("Place searches",
              "Only the text you type into the search field."),
+            ("Radar imagery",
+             "Only while the Radar tab is open: the map area you are looking "
+             "at, sent to NOAA inside the United States or to RainViewer "
+             "elsewhere. The coastlines and borders are drawn from a file "
+             "that ships with the app, so panning the map fetches nothing."),
             ("Never sent",
              "No cookies, no referrer, no device or install identifier, "
              "no account, no IP-based location lookup. The User-Agent string "
@@ -163,7 +184,9 @@ class PreferencesWindow(Adw.PreferencesWindow):
         cache_row = Adw.ActionRow()
         cache_row.set_title("Last forecast per place")
         cache_row.set_subtitle(
-            f"{config_module.CACHE_DIR} — lets the app show readings while offline."
+            f"{config_module.CACHE_DIR} — lets the app show readings while "
+            "offline. Radar imagery is never written here; it is held in "
+            "memory and discarded when the app closes."
         )
         cache_row.set_subtitle_lines(0)
 
@@ -173,6 +196,7 @@ class PreferencesWindow(Adw.PreferencesWindow):
 
         def clear_cache(button):
             removed = api.clear_cache()
+            api.forget_radar()
             button.set_label("Cleared" if removed else "Empty")
             button.set_sensitive(False)
 
@@ -182,14 +206,25 @@ class PreferencesWindow(Adw.PreferencesWindow):
         page.add(stored)
 
         source = Adw.PreferencesGroup()
-        source.set_title("Data source")
-        row = Adw.ActionRow()
-        row.set_title("Open-Meteo")
-        row.set_subtitle(
-            "Free open weather data, no API key or account required. "
-            "Licensed CC BY 4.0."
-        )
-        row.set_subtitle_lines(0)
-        source.add(row)
+        source.set_title("Data sources")
+        for title, subtitle in (
+            ("Open-Meteo",
+             "Forecasts and place-name search. Free open data, no API key or "
+             "account required. Licensed CC BY 4.0."),
+            ("NOAA / National Weather Service",
+             "Radar inside the United States. A public government service, "
+             "no key required."),
+            ("RainViewer",
+             "Radar outside the United States. Free public tiles, no key "
+             "required."),
+            ("Natural Earth",
+             "The coastlines, borders and state lines drawn under the radar. "
+             "Public domain, bundled with the app, never fetched."),
+        ):
+            row = Adw.ActionRow()
+            row.set_title(title)
+            row.set_subtitle(subtitle)
+            row.set_subtitle_lines(0)
+            source.add(row)
         page.add(source)
         return page

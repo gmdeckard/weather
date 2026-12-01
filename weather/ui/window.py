@@ -16,6 +16,7 @@ from ..models import Location
 from . import tasks
 from .cards import DailySection, DetailsSection, HeroCard, HourlySection
 from .preferences import PreferencesWindow
+from .radar import RadarView
 from .search import LocationSearchWindow
 
 STALE_AFTER_SECONDS = 2 * 60 * 60
@@ -182,7 +183,7 @@ class WeatherWindow(Adw.ApplicationWindow):
         self.error_page.set_child(retry)
         self.stack.add_named(self.error_page, "error")
 
-        self.stack.add_named(self._build_forecast_view(), "forecast")
+        self.stack.add_named(self._build_main_view(), "forecast")
         self.stack.set_visible_child_name("welcome")
 
         wrapper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -190,7 +191,54 @@ class WeatherWindow(Adw.ApplicationWindow):
         wrapper.append(self.stack)
         view.set_content(wrapper)
 
+        # Tabs along the bottom rather than in the header, so the place name
+        # stays visible while you switch between the forecast and the map.
+        self.view_switcher = Adw.ViewSwitcherBar()
+        self.view_switcher.set_stack(self.view_stack)
+        self.view_switcher.set_reveal(True)
+        view.add_bottom_bar(self.view_switcher)
+
         return Adw.NavigationPage(child=view, title="Forecast")
+
+    def _build_main_view(self) -> Gtk.Widget:
+        """Forecast and radar as two pages of one switcher."""
+        self.view_stack = Adw.ViewStack()
+        self.view_stack.set_vexpand(True)
+
+        self.view_stack.add_titled_with_icon(
+            self._build_forecast_view(), "forecast", "Forecast",
+            "weather-few-clouds-symbolic",
+        )
+
+        self.radar = RadarView()
+        self.radar_page = self.view_stack.add_titled_with_icon(
+            self.radar, "radar", "Radar", "find-location-symbolic",
+        )
+        self.radar_page.set_visible(bool(self._config.get("radar_enabled", True)))
+
+        self.view_stack.connect(
+            "notify::visible-child-name", lambda *_a: self._view_page_changed()
+        )
+        return self.view_stack
+
+    def _view_page_changed(self) -> None:
+        """Radar only reaches the network once you actually open the tab."""
+        showing_radar = self.view_stack.get_visible_child_name() == "radar"
+        if showing_radar:
+            location = self._current_location
+            if location is not None:
+                self.radar.show_location(location, self._config)
+        else:
+            self.radar.stop()
+
+    def apply_radar_setting(self) -> None:
+        """Show or hide the radar tab after the preference changes."""
+        enabled = bool(self._config.get("radar_enabled", True))
+        self.radar_page.set_visible(enabled)
+        if not enabled:
+            self.radar.stop()
+            if self.view_stack.get_visible_child_name() == "radar":
+                self.view_stack.set_visible_child_name("forecast")
 
     def _build_forecast_view(self) -> Gtk.Widget:
         scroller = Gtk.ScrolledWindow()
@@ -403,6 +451,10 @@ class WeatherWindow(Adw.ApplicationWindow):
         self.daily.update(report, self._config)
         self.details.update(report, self._config)
 
+        self.radar.set_utc_offset(report.utc_offset_seconds)
+        if self.view_stack.get_visible_child_name() == "radar":
+            self.radar.show_location(report.location, self._config)
+
         stamp = datetime.fromtimestamp(report.fetched_at) if report.fetched_at else None
         clock_24h = bool(self._config.get("clock_24h"))
         parts = ["Data by Open-Meteo.com (CC BY 4.0)"]
@@ -505,12 +557,14 @@ class WeatherWindow(Adw.ApplicationWindow):
     def open_preferences(self) -> None:
         def changed() -> None:
             self._schedule_auto_refresh()
+            self.apply_radar_setting()
             self.refresh()
 
         PreferencesWindow(self, self._config, changed).present()
 
     def apply_settings(self) -> None:
         self._schedule_auto_refresh()
+        self.apply_radar_setting()
         self.refresh()
 
     # -- teardown ------------------------------------------------------------

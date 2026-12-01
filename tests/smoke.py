@@ -126,6 +126,57 @@ def main() -> int:
             check("PreferencesWindow",
                   lambda: PreferencesWindow(window, config, lambda: None))
 
+            print("radar:")
+
+            def radar_offline():
+                """Build and draw the map with no network and no imagery."""
+                from weather import geo
+                basemap = geo.Basemap.load()
+                if not basemap.layers.get("coast"):
+                    raise RuntimeError("bundled basemap is empty or missing")
+                view = window.radar
+                view.show_location(report.location, config)
+                view.map.zoom_by(0.5)
+                view.map.zoom_by(-1.0, (120.0, 90.0))
+                for _ in range(40):
+                    while GLib.MainContext.default().pending():
+                        GLib.MainContext.default().iteration(False)
+                # Leave the map quiet: a queued refetch or a running spinner
+                # keeps the layout dirty and the window will not snapshot.
+                view.stop()
+                if view.map.has_frame.__self__ is not view.map:
+                    raise RuntimeError("radar map lost its binding")
+
+            check("RadarView construct + pan/zoom", radar_offline)
+
+            def radar_projection():
+                from weather import geo
+                for lon, lat in ((-95.93, 41.26), (13.40, 52.52), (0.0, 0.0),
+                                 (-179.9, -60.0), (179.9, 84.0)):
+                    back = geo.unproject(*geo.project(lon, lat))
+                    if abs(back[0] - lon) > 1e-6 or abs(back[1] - lat) > 1e-6:
+                        raise RuntimeError(f"projection round-trip failed at {lon},{lat}")
+
+            check("Mercator round-trip", radar_projection)
+
+            def radar_source_routing():
+                from weather import api
+                from weather.models import Location
+                cases = (
+                    (Location("Omaha", 41.26, -95.93, country_code="US"), "noaa"),
+                    (Location("Berlin", 52.52, 13.40, country_code="DE"), "rainviewer"),
+                    (Location("Anchorage", 61.2, -149.9, country_code="US"), "noaa"),
+                    (Location("Unlabelled Kansas", 39.0, -98.0), "noaa"),
+                    (Location("Unlabelled Paris", 48.85, 2.35), "rainviewer"),
+                )
+                for location, expected in cases:
+                    actual = api.radar_source_for(location)
+                    if actual != expected:
+                        raise RuntimeError(
+                            f"{location.name}: expected {expected}, got {actual}")
+
+            check("radar source routing", radar_source_routing)
+
             print("render:")
 
             def render():
@@ -140,6 +191,7 @@ def main() -> int:
                 # instantly instead: the test wants the settled frame.
                 window.stack.set_transition_type(Gtk.StackTransitionType.NONE)
                 window.stack.set_visible_child_name("forecast")
+                window.view_stack.set_visible_child_name("forecast")
                 for _ in range(80):
                     while GLib.MainContext.default().pending():
                         GLib.MainContext.default().iteration(False)

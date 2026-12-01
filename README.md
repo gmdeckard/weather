@@ -32,11 +32,19 @@ This is the whole story:
 | IP-based geolocation | **Never used** — places are only ever added by typing a name |
 | Third-party code | **None** — standard library and the system GTK stack only |
 
-Two HTTPS endpoints are contacted, both at `open-meteo.com`:
+Three hosts are contacted, none of which needs an account or an API key:
 
-1. **Forecast** — sends a latitude and longitude *rounded to three decimal
-   places* (~100 m) plus the list of weather variables requested.
-2. **Place search** — sends only the text you type into the search field.
+1. **Forecast** (`open-meteo.com`) — sends a latitude and longitude *rounded
+   to three decimal places* (~100 m) plus the list of weather variables
+   requested.
+2. **Place search** (`open-meteo.com`) — sends only the text you type into the
+   search field.
+3. **Radar imagery**, and only while the Radar tab is open — sends the map area
+   you are looking at, to `mapservices.weather.noaa.gov` inside the United
+   States or `api.rainviewer.com` elsewhere. Coastlines and borders are drawn
+   from a file that ships with the app, so panning fetches nothing. Turn the
+   tab off in Preferences and neither host is ever contacted. Radar frames are
+   held in memory only and never written to disk.
 
 All network code lives in a single file, [`weather/api.py`](weather/api.py).
 Read it and you have read every byte that leaves the machine.
@@ -130,3 +138,10 @@ switching units is instant and never causes another download.
 ## Credits
 
 Weather data by [Open-Meteo](https://open-meteo.com), licensed CC BY 4.0.
+
+Radar imagery by [NOAA / National Weather
+Service](https://www.weather.gov/) inside the United States and by
+[RainViewer](https://www.rainviewer.com/) elsewhere.
+
+Coastlines, borders and state lines from [Natural
+Earth](https://www.naturalearthdata.com/), public domain.

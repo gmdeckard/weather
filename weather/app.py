@@ -69,9 +69,17 @@ class WeatherApplication(Adw.Application):
             "A weather app for the Linux desktop with no tracking of any kind.\n\n"
             "No analytics, no telemetry, no crash reporting, no advertising "
             "identifiers and no account. The only network requests are forecast "
-            "and place-name lookups to open-meteo.com."
+            "and place-name lookups to open-meteo.com, and, while the Radar tab "
+            "is open, radar imagery from NOAA or RainViewer."
         )
         about.add_credit_section("Weather data", ["Open-Meteo https://open-meteo.com"])
+        about.add_credit_section("Radar imagery", [
+            "NOAA / National Weather Service https://www.weather.gov",
+            "RainViewer https://www.rainviewer.com",
+        ])
+        about.add_credit_section("Map data", [
+            "Natural Earth https://www.naturalearthdata.com",
+        ])
         about.set_website("https://open-meteo.com")
         about.present()
 

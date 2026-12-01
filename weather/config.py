@@ -33,6 +33,9 @@ DEFAULTS: dict = {
     "pressure_unit": "inhg",            # hpa | inhg | mmhg
     "precipitation_unit": "inch",       # mm | inch
     "clock_24h": False,
+    # The radar tab is the only thing that contacts a host other than
+    # Open-Meteo, and it does so only once the tab is opened.
+    "radar_enabled": True,
     "auto_refresh_minutes": 30,         # 0 disables background refresh
     "window": {"width": 1000, "height": 760, "maximized": False},
 }

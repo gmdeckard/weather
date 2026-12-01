@@ -1,27 +1,49 @@
-"""Open-Meteo client.
+"""Weather and radar clients.
 
 This is the ONLY module in the application that performs network I/O.
 Audit it and you have audited every byte that leaves the machine.
 
-What is sent:  a rounded latitude/longitude and a list of requested variables.
+Three hosts are contacted, all without an account, API key or cookie:
+
+    open-meteo.com                  forecasts and place-name search
+    mapservices.weather.noaa.gov    radar imagery inside the United States
+    api.rainviewer.com              radar imagery everywhere else
+
+What is sent:  a rounded latitude/longitude, a list of requested variables,
+and for radar the map area being viewed.
 What is NOT sent: any identifier, cookie, account, device info, referrer,
-installation id, or IP-based lookup. Coordinates are rounded to three decimal
-places (~100 m) before transmission.
+installation id, telemetry, or IP-based lookup. Coordinates are rounded to
+three decimal places (~100 m) before transmission. The opener is rebuilt per
+request with no cookie processor, so nothing persists between calls.
+
+Radar imagery is held in memory only and never written to disk.
 """
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from . import config
 from .models import Current, Day, Hour, Location, Report
 
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+
+# Radar. NOAA is a government service with the better imagery but covers only
+# the United States, so everywhere else falls back to RainViewer.
+RADAR_WMS_URL = (
+    "https://mapservices.weather.noaa.gov/eventdriven/services/radar/"
+    "radar_base_reflectivity_time/ImageServer/WMSServer"
+)
+RADAR_WMS_LAYER = "radar_base_reflectivity_time"
+RAINVIEWER_INDEX_URL = "https://api.rainviewer.com/public/weather-maps.json"
+RAINVIEWER_COLOUR = 4      # colour scheme id; 4 reads closest to NOAA's
+RAINVIEWER_OPTIONS = "1_1"  # smoothed, snow shown separately
 
 # Deliberately generic. Carries no user, machine or install identity.
 USER_AGENT = "PrivacyWeather/1.0 (GTK4; https://open-meteo.com)"
@@ -272,3 +294,217 @@ def clear_cache() -> int:
     except OSError:
         pass
     return removed
+
+
+# --- Radar -----------------------------------------------------------------
+#
+# Two sources, one picked per location. Both are keyless and neither sets a
+# cookie. Frames are cached in memory for a few minutes and never written to
+# disk: radar imagery ages out in minutes, and keeping it in RAM means there
+# is nothing on the filesystem recording which maps were looked at.
+
+RADAR_TIMEOUT = 25
+_RADAR_IMAGE_CACHE: dict = {}
+_RADAR_META_CACHE: dict = {}
+RADAR_IMAGE_TTL = 300      # seconds a fetched frame stays usable
+RADAR_META_TTL = 120       # seconds before the frame list is re-checked
+RADAR_CACHE_LIMIT = 120    # frames held before the oldest are dropped
+
+# Where NOAA's radar actually reaches: the lower 48, Alaska, Hawaii and
+# Puerto Rico. Used only when a place carries no country code.
+US_BOXES = (
+    (24.0, 50.0, -125.0, -66.0),
+    (51.0, 72.0, -170.0, -129.0),
+    (18.0, 23.0, -161.0, -154.0),
+    (17.0, 19.0, -68.0, -64.0),
+)
+US_CODES = {"US", "PR", "VI", "GU", "AS", "MP"}
+
+
+def radar_source_for(location: Location) -> str:
+    """Return "noaa" or "rainviewer" for a place. Performs no network I/O."""
+    code = (location.country_code or "").upper()
+    if code:
+        return "noaa" if code in US_CODES else "rainviewer"
+    for south, north, west, east in US_BOXES:
+        if south <= location.latitude <= north and west <= location.longitude <= east:
+            return "noaa"
+    return "rainviewer"
+
+
+def _request_bytes(url: str, params: dict | None, *, accept: str) -> bytes:
+    full = f"{url}?{urllib.parse.urlencode(params)}" if params else url
+    req = urllib.request.Request(
+        full,
+        headers={"User-Agent": USER_AGENT, "Accept": accept, "Referer": ""},
+    )
+    opener = urllib.request.build_opener()
+    try:
+        with opener.open(req, timeout=RADAR_TIMEOUT) as response:
+            return response.read()
+    except urllib.error.HTTPError as exc:
+        raise NetworkError(f"Radar service returned HTTP {exc.code}.") from exc
+    except urllib.error.URLError as exc:
+        raise NetworkError(f"Could not reach the radar service: {exc.reason}") from exc
+    except (TimeoutError, OSError) as exc:
+        raise NetworkError(f"Network error: {exc}") from exc
+
+
+def _meta(key: str):
+    entry = _RADAR_META_CACHE.get(key)
+    if entry and time.time() - entry[0] < RADAR_META_TTL:
+        return entry[1]
+    return None
+
+
+def _remember_meta(key: str, value) -> None:
+    _RADAR_META_CACHE[key] = (time.time(), value)
+
+
+def radar_frames(source: str, count: int = 8) -> list[datetime]:
+    """Timestamps available for animation, oldest first, in UTC."""
+    count = max(1, min(count, 24))
+    cached = _meta(f"{source}:{count}")
+    if cached is not None:
+        return cached
+    if source == "noaa":
+        frames = _noaa_frames(count)
+    else:
+        frames = [stamp for stamp, _ in _rainviewer_index()][-count:]
+    _remember_meta(f"{source}:{count}", frames)
+    return frames
+
+
+def _noaa_frames(count: int) -> list[datetime]:
+    """Read the time dimension out of GetCapabilities and sample it evenly.
+
+    NOAA advertises a continuous window (start/end/PT1S) rather than a list
+    of scans, so the frames are evenly spaced across whatever it offers.
+    """
+    raw = _request_bytes(
+        RADAR_WMS_URL,
+        {"service": "WMS", "version": "1.3.0", "request": "GetCapabilities"},
+        accept="text/xml",
+    ).decode("utf-8", "replace")
+    match = re.search(
+        r'<Dimension[^>]*name="time"[^>]*>\s*([0-9T:.Z/-]+)', raw
+    )
+    if not match:
+        raise NetworkError("Radar service did not advertise a time range.")
+    parts = match.group(1).split("/")
+    if len(parts) < 2:
+        raise NetworkError("Radar service sent an unreadable time range.")
+    start, end = _parse_utc(parts[0]), _parse_utc(parts[1])
+    if start is None or end is None or end <= start:
+        raise NetworkError("Radar service sent an unreadable time range.")
+    if count == 1:
+        return [end]
+    step = (end - start) / (count - 1)
+    return [start + step * i for i in range(count)]
+
+
+def _parse_utc(value: str) -> datetime | None:
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(text).astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _rainviewer_index() -> list[tuple[datetime, str]]:
+    """(timestamp, path) for every frame RainViewer currently serves."""
+    cached = _meta("rainviewer:index")
+    if cached is not None:
+        return cached
+    raw = _request_bytes(RAINVIEWER_INDEX_URL, None, accept="application/json")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise NetworkError("Radar service sent a malformed response.") from exc
+    host = data.get("host") or ""
+    frames = []
+    for entry in (data.get("radar") or {}).get("past") or []:
+        try:
+            stamp = datetime.fromtimestamp(int(entry["time"]), tz=timezone.utc)
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+        path = entry.get("path")
+        if path:
+            frames.append((stamp, host + path))
+    if not frames:
+        raise NetworkError("Radar service listed no frames.")
+    _remember_meta("rainviewer:index", frames)
+    return frames
+
+
+def _cache_image(key: tuple, data: bytes) -> bytes:
+    if len(_RADAR_IMAGE_CACHE) >= RADAR_CACHE_LIMIT:
+        for stale in sorted(_RADAR_IMAGE_CACHE, key=lambda k: _RADAR_IMAGE_CACHE[k][0])[:20]:
+            _RADAR_IMAGE_CACHE.pop(stale, None)
+    _RADAR_IMAGE_CACHE[key] = (time.time(), data)
+    return data
+
+
+def _cached_image(key: tuple) -> bytes | None:
+    entry = _RADAR_IMAGE_CACHE.get(key)
+    if entry and time.time() - entry[0] < RADAR_IMAGE_TTL:
+        return entry[1]
+    return None
+
+
+def radar_image(bbox: tuple, width: int, height: int, when: datetime) -> bytes:
+    """One composited radar PNG for an EPSG:3857 bbox. NOAA, United States.
+
+    `bbox` is (min_x, min_y, max_x, max_y) in Mercator metres, which is what
+    the map is already drawn in, so the image lands pixel-aligned.
+    """
+    key = ("noaa", tuple(round(v) for v in bbox), width, height,
+           when.replace(microsecond=0).isoformat())
+    hit = _cached_image(key)
+    if hit is not None:
+        return hit
+    params = {
+        "service": "WMS",
+        "version": "1.3.0",
+        "request": "GetMap",
+        "layers": RADAR_WMS_LAYER,
+        "styles": "",
+        "crs": "EPSG:3857",
+        "bbox": ",".join(f"{v:.1f}" for v in bbox),
+        "width": width,
+        "height": height,
+        "format": "image/png",
+        "transparent": "true",
+        "time": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    data = _request_bytes(RADAR_WMS_URL, params, accept="image/png")
+    if not data.startswith(b"\x89PNG"):
+        raise NetworkError("Radar service sent something that is not an image.")
+    return _cache_image(key, data)
+
+
+def radar_tile(when: datetime, zoom: int, x: int, y: int, size: int = 256) -> bytes:
+    """One radar tile for the standard XYZ scheme. RainViewer, worldwide."""
+    key = ("rainviewer", when.timestamp(), zoom, x, y, size)
+    hit = _cached_image(key)
+    if hit is not None:
+        return hit
+    path = None
+    for stamp, candidate in _rainviewer_index():
+        if stamp == when:
+            path = candidate
+            break
+    if path is None:
+        raise NetworkError("That radar frame is no longer available.")
+    url = (f"{path}/{size}/{zoom}/{x}/{y}/"
+           f"{RAINVIEWER_COLOUR}/{RAINVIEWER_OPTIONS}.png")
+    data = _request_bytes(url, None, accept="image/png")
+    if not data.startswith(b"\x89PNG"):
+        raise NetworkError("Radar service sent something that is not an image.")
+    return _cache_image(key, data)
+
+
+def forget_radar() -> None:
+    """Drop every radar frame and frame list held in memory."""
+    _RADAR_IMAGE_CACHE.clear()
+    _RADAR_META_CACHE.clear()
