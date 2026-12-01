@@ -25,11 +25,14 @@ CONFIG_FILE = CONFIG_DIR / "settings.json"
 DEFAULTS: dict = {
     "locations": [],
     "selected": 0,
-    "temperature_unit": "celsius",      # celsius | fahrenheit
-    "wind_unit": "kmh",                 # kmh | mph | ms | kn
-    "pressure_unit": "hpa",             # hpa | inhg | mmhg
-    "precipitation_unit": "mm",         # mm | inch
-    "clock_24h": True,
+    # US customary out of the box; every one of these is changed in
+    # Preferences > Units and switching never costs a download, because
+    # readings are stored metric and converted at display time.
+    "temperature_unit": "fahrenheit",   # celsius | fahrenheit
+    "wind_unit": "mph",                 # kmh | mph | ms | kn
+    "pressure_unit": "inhg",            # hpa | inhg | mmhg
+    "precipitation_unit": "inch",       # mm | inch
+    "clock_24h": False,
     "auto_refresh_minutes": 30,         # 0 disables background refresh
     "window": {"width": 1000, "height": 760, "maximized": False},
 }

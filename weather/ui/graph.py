@@ -19,15 +19,24 @@ from .. import units, wmo
 from .style import Palette
 
 COLUMN_WIDTH = 62
-GRAPH_HEIGHT = 208
+GRAPH_HEIGHT = 196
 
-# Vertical bands inside the hourly graph.
+# Vertical bands inside the hourly graph. Everything below the curve is a
+# stack with real gaps between the rows, measured against CURVE_BOTTOM, so
+# no two of them can land on each other:
+#
+#   116  CURVE_BOTTOM .... axis the curve and the precipitation bars sit on
+#   132  PRECIP_TEXT_Y ... baseline of the "40%" labels
+#   142  ICON_Y .......... top of the 18px symbolic icon (142-160)
+#   178  HOUR_Y .......... baseline of the hour labels
 PAD_TOP = 26          # temperature labels
 CURVE_TOP = 34
 CURVE_HEIGHT = 82
-PRECIP_Y = 128
-ICON_Y = 150
-HOUR_Y = 190
+CURVE_BOTTOM = CURVE_TOP + CURVE_HEIGHT
+PRECIP_TEXT_Y = 132
+ICON_SIZE = 18
+ICON_Y = 142
+HOUR_Y = 178
 
 
 def _rounded_rect(cr, x, y, width, height, radius) -> None:
@@ -66,7 +75,7 @@ class HourlyGraph(Gtk.DrawingArea):
     def __init__(self) -> None:
         super().__init__()
         self._hours = []
-        self._temperature_unit = "celsius"
+        self._temperature_unit = "fahrenheit"
         self._clock_24h = True
         self.set_content_height(GRAPH_HEIGHT)
         self.set_draw_func(self._draw)
@@ -99,15 +108,15 @@ class HourlyGraph(Gtk.DrawingArea):
             return index * COLUMN_WIDTH + COLUMN_WIDTH / 2.0
 
         def y_for(value: float) -> float:
-            return CURVE_TOP + CURVE_HEIGHT - ((value - low) / span) * CURVE_HEIGHT
+            return CURVE_BOTTOM - ((value - low) / span) * CURVE_HEIGHT
 
         points = [(x_for(i), y_for(t)) for i, t in enumerate(temperatures)]
 
         # Baseline under the curve area.
         cr.set_source_rgba(*palette.grid)
         cr.set_line_width(1.0)
-        cr.move_to(0, CURVE_TOP + CURVE_HEIGHT + 0.5)
-        cr.line_to(width, CURVE_TOP + CURVE_HEIGHT + 0.5)
+        cr.move_to(0, CURVE_BOTTOM + 0.5)
+        cr.line_to(width, CURVE_BOTTOM + 0.5)
         cr.stroke()
 
         # Precipitation probability as soft columns behind everything.
@@ -120,22 +129,22 @@ class HourlyGraph(Gtk.DrawingArea):
             bar_width = COLUMN_WIDTH * 0.44
             palette.set(cr, palette.accent, 0.16)
             _rounded_rect(
-                cr, x, PRECIP_Y + 12 - bar_height, bar_width, bar_height, 3
+                cr, x, CURVE_BOTTOM - bar_height, bar_width, bar_height, 3
             )
             cr.fill()
 
         # Gradient fill below the temperature curve.
         import cairo
 
-        gradient = cairo.LinearGradient(0, CURVE_TOP - 6, 0, CURVE_TOP + CURVE_HEIGHT)
+        gradient = cairo.LinearGradient(0, CURVE_TOP - 6, 0, CURVE_BOTTOM)
         r, g, b = palette.accent
         gradient.add_color_stop_rgba(0.0, r, g, b, 0.28)
         gradient.add_color_stop_rgba(1.0, r, g, b, 0.0)
 
         cr.save()
         _catmull_rom(cr, points)
-        cr.line_to(points[-1][0], CURVE_TOP + CURVE_HEIGHT)
-        cr.line_to(points[0][0], CURVE_TOP + CURVE_HEIGHT)
+        cr.line_to(points[-1][0], CURVE_BOTTOM)
+        cr.line_to(points[0][0], CURVE_BOTTOM)
         cr.close_path()
         cr.set_source(gradient)
         cr.fill()
@@ -176,7 +185,7 @@ class HourlyGraph(Gtk.DrawingArea):
                 cr.set_font_size(10.0)
                 text = f"{probability:.0f}%"
                 extents = cr.text_extents(text)
-                cr.move_to(centre - extents.width / 2.0, PRECIP_Y + 30)
+                cr.move_to(centre - extents.width / 2.0, PRECIP_TEXT_Y)
                 cr.show_text(text)
 
             # Hour label.
@@ -197,7 +206,7 @@ class HourlyGraph(Gtk.DrawingArea):
                 cr.set_source_rgba(*palette.grid)
                 cr.set_line_width(1.0)
                 cr.move_to(index * COLUMN_WIDTH + 0.5, CURVE_TOP - 20)
-                cr.line_to(index * COLUMN_WIDTH + 0.5, HOUR_Y - 14)
+                cr.line_to(index * COLUMN_WIDTH + 0.5, CURVE_BOTTOM + 4)
                 cr.stroke()
 
         # Icons are real symbolic icons, rendered through the icon theme.
@@ -209,18 +218,20 @@ class HourlyGraph(Gtk.DrawingArea):
         for index, hour in enumerate(hours):
             name = wmo.icon_name(hour.weather_code, hour.is_day)
             paintable = theme.lookup_icon(
-                name, None, 18, scale, Gtk.TextDirection.NONE,
+                name, None, ICON_SIZE, scale, Gtk.TextDirection.NONE,
                 Gtk.IconLookupFlags.FORCE_SYMBOLIC,
             )
             if paintable is None:
                 continue
             snapshot = Gtk.Snapshot()
-            paintable.snapshot(snapshot, 18, 18)
+            paintable.snapshot(snapshot, ICON_SIZE, ICON_SIZE)
             node = snapshot.to_node()
             if node is None:
                 continue
             cr.save()
-            cr.translate(index * COLUMN_WIDTH + (COLUMN_WIDTH - 18) / 2.0, ICON_Y)
+            cr.translate(
+                index * COLUMN_WIDTH + (COLUMN_WIDTH - ICON_SIZE) / 2.0, ICON_Y
+            )
             palette.fg(cr, 0.75)
             try:
                 node.draw(cr)

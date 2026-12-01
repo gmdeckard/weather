@@ -134,6 +134,11 @@ def main() -> int:
                 window.hourly.update(report, config)
                 window.daily.update(report, config)
                 window.details.update(report, config)
+                # The stack cross-fade is driven by wall-clock time, so
+                # draining pending events does not finish it and the
+                # screenshot catches the empty state fading out. Switch
+                # instantly instead: the test wants the settled frame.
+                window.stack.set_transition_type(Gtk.StackTransitionType.NONE)
                 window.stack.set_visible_child_name("forecast")
                 for _ in range(80):
                     while GLib.MainContext.default().pending():
